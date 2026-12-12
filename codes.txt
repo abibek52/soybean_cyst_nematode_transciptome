@@ -725,3 +725,110 @@ cat(sprintf("\nSuccessfully created %d FASTA file(s) in: %s\n", length(created_f
 emapper.py -i Proteins_R_SCN+SBA_5vs30.fasta -o query --cpu 10 --itype proteins -m diamond --dmnd_sensmode sensitive --dmnd_iterate yes --dmnd_block_size 2 --dmnd_index_chunks 4 --tax_scope auto --evalue 0.001 --annot_evalue 0.001 --target_orthologs all --donor_pool closest --report_orthologs --md5 –excel
 ******************************************************************************************
 
+
+8. Dotplot illustrating Gene Ontology (GO)
+
+(R)
+
+suppressMessages({
+  library(readxl)
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  library(AnnotationDbi)
+  library(GO.db)
+  library(ggplot2)
+})
+
+# Example for Proteins_R_SCNvsSCN+SBA_30
+EXCEL_FILE <- "../SCN/SCN-Manuscript/eggNOG-results/Proteins_R_SCNvsSCN+SBA_30-egg-Nog_results/emapper_annotations.xlsx"
+OUT_DIR    <- "../SCN/SCN-Manuscript/eggNOG-results/Proteins_R_SCNvsSCN+SBA_30-egg-Nog_results/figures"
+RESULTS_DIR <- "../SCN/SCN-Manuscript/eggNOG-results/Proteins_R_SCNvsSCN+SBA_30-egg-Nog_results/figures/results"
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+dir.create(RESULTS_DIR, showWarnings = FALSE, recursive = TRUE)
+
+# 1. Parse eggNOG annotations
+emapper <- read_excel(EXCEL_FILE, sheet = "annotations")
+
+go_df <- emapper %>%
+  dplyr::select(query, GOs) %>%
+  dplyr::filter(!is.na(GOs) & GOs != "-" & GOs != "") %>%
+  dplyr::mutate(
+    gene = gsub("\\.t[0-9]+$", "", query),
+    GOs  = str_split(GOs, ",")
+  ) %>%
+  tidyr::unnest(GOs) %>%
+  dplyr::mutate(term = trimws(GOs)) %>%
+  dplyr::select(term, gene) %>%
+  dplyr::distinct()
+
+total_deg_annotated <- length(unique(go_df$gene))
+
+# 2. Map human-readable GO names & Ontologies
+all_terms <- unique(go_df$term)
+go_info <- AnnotationDbi::select(
+  GO.db,
+  keys     = all_terms,
+  columns  = c("TERM", "ONTOLOGY"),
+  keytype  = "GOID"
+)
+
+# 3. Calculate Term Counts & Percentages
+go_summary <- go_df %>%
+  group_by(term) %>%
+  summarise(Count = n_distinct(gene), .groups = "drop") %>%
+  left_join(go_info, by = c("term" = "GOID")) %>%
+  filter(!is.na(TERM) & !is.na(ONTOLOGY)) %>%
+  mutate(Percentage = (Count / total_deg_annotated) * 100) %>%
+  arrange(desc(Count))
+
+write.csv(go_summary, file.path(RESULTS_DIR, "GO_DEG_abundance_summary_for_R_SCNvsSCN+SBA_30.csv"), row.names = FALSE)
+
+# 4. Combine GO Term and GO ID, and exclude generic root ontology terms
+top_faceted <- go_summary %>%
+  filter(!TERM %in% c("biological_process", "cellular_component", "molecular_function")) %>%
+  mutate(
+    # Format label as: "protein binding (GO:0005515)"
+    GO_Label = paste0(TERM, " (", term, ")")
+  ) %>%
+  group_by(ONTOLOGY) %>%
+  slice_max(Count, n = 8, with_ties = FALSE) %>%
+  ungroup()
+
+ontology_labels <- c(
+  BP = "Biological Process",
+  MF = "Molecular Function",
+  CC = "Cellular Component"
+)
+
+# 5. Plot with GO_Label on the y-axis
+p_ont <- ggplot(top_faceted, aes(x = Percentage, y = reorder(GO_Label, Percentage))) +
+  geom_point(aes(size = Count, color = Percentage)) +
+  scale_color_gradient(low = "#1f77b4", high = "#d62728", name = "% of DEGs") +
+  scale_size_continuous(range = c(3, 8), name = "Gene Count") +
+  facet_grid(
+    ONTOLOGY ~ ., 
+    scales   = "free_y", 
+    space    = "free_y",
+    labeller = labeller(ONTOLOGY = ontology_labels)
+  ) +
+  labs(
+    x     = "Percentage of Annotated DEGs (%)",
+    y     = NULL,
+    title = "Prevalent GO Categories by Functional Class for R_SCNvsSCN+SBA_30dpi"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    strip.background = element_rect(fill = "grey92", color = "grey50"),
+    strip.text       = element_text(face = "bold", size = 10),
+    plot.title       = element_text(hjust = 0.5, face = "bold", size = 11),
+    axis.text.y      = element_text(size = 9, color = "black"),
+    panel.grid.minor = element_blank()
+  )
+
+# Increase width slightly to 10.5 in to accommodate the added GO-ID strings
+ggsave(file.path(OUT_DIR, "GO_abundance_dotplot_by_ontology_for_R_SCNvsSCN+SBA_30dpi.png"), 
+       p_ont, width = 10.5, height = 8.5, dpi = 300)
+
+******************************************************************************************
+
